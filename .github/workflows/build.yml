@@ -19,7 +19,7 @@ jobs:
       - name: Build
         env:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
-        run: ./build.sh
+        run: bash build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: modern-cast-apk
