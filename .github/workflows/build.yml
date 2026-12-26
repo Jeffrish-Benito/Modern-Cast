@@ -1,26 +1,49 @@
 name: Build APKs
+
 on: [push, workflow_dispatch]
+
 permissions:
   contents: read
+
 jobs:
   build:
     runs-on: ubuntu-24.04
+
     steps:
       - uses: actions/checkout@v7
-      - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y android-sdk-platform-23 aapt dalvik-exchange zipalign apksigner
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
       - name: Restore signing key
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p build && echo "$KEYSTORE_B64" | base64 -d > build/tvcast.keystore
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "Add the KEYSTORE_B64 and KEYSTORE_PASS secrets"
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/tvcast.keystore"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/tvcast.keystore" >> "$GITHUB_ENV"
+
       - name: Build
         env:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
-        run: bash build.sh
+        run: gradle assembleRelease --no-daemon
+
+      - name: Collect APKs
+        run: |
+          mkdir -p out
+          cp phone/build/outputs/apk/release/phone-release.apk out/modern-cast-phone.apk
+          cp tv/build/outputs/apk/release/tv-release.apk out/modern-cast-tv.apk
+
       - uses: actions/upload-artifact@v4
         with:
-          name: modern-cast-apk
+          name: modern-cast
           path: out/*.apk
