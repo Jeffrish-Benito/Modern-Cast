@@ -1,0 +1,26 @@
+name: Build APKs
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y android-sdk-platform-23 aapt dalvik-exchange zipalign apksigner
+      - name: Restore signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p build && echo "$KEYSTORE_B64" | base64 -d > build/tvcast.keystore
+          fi
+      - name: Build
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: ./build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: modern-cast-apk
+          path: out/*.apk
