@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = 0xFF16052F.toInt()
+        window.navigationBarColor = 0xFF2A0A52.toInt()
         if (savedInstanceState == null) takeShared(this.intent)
         val intent = Intent(this, CastService::class.java)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)

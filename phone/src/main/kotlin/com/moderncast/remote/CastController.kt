@@ -24,12 +24,16 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class Item(val uri: Uri, val name: String, val type: String, val mime: String, val size: Long, val token: String) {
     @Volatile var subtitle: Item? = null
 }
+
+/** A file picked in the library. */
+class Media(val uri: Uri, val name: String, val type: String)
 
 data class CastState(
     val connected: Boolean = false,
@@ -45,12 +49,14 @@ data class CastState(
     val searching: Boolean = false,
     val mirroring: Boolean = false,
     val sleepMinutes: Int = 0,
+    val slidesPaused: Boolean = false,
 )
 
 /** Serves the chosen files to the TV and controls it. */
 class CastController(private val context: Context, private val busy: (Boolean) -> Unit) {
     private val prefs = context.getSharedPreferences("s", Context.MODE_PRIVATE)
     private val served = ConcurrentHashMap<String, Item>()
+    private val random = SecureRandom()
     private val queue = CopyOnWriteArrayList<Item>()
     // Commands have their own thread, so a slow status check never delays a button
     private val commands = Executors.newSingleThreadExecutor()
@@ -64,7 +70,8 @@ class CastController(private val context: Context, private val busy: (Boolean) -
     @Volatile private var searching = false
     @Volatile private var index = -1
     @Volatile private var playId = ""
-    @Volatile private var photoSince = 0L
+    @Volatile private var slidesPaused = false
+    private var slide: ScheduledFuture<*>? = null
     @Volatile private var failures = 0
     @Volatile private var pendingSubtitle: Item? = null
     @Volatile private var badCode = false
@@ -77,7 +84,7 @@ class CastController(private val context: Context, private val busy: (Boolean) -
     }
 
     fun snapshot() = live.copy(queue = queue.toList(), index = index, tvs = HashMap(tvs),
-        searching = searching, mirroring = mirroring,
+        searching = searching, mirroring = mirroring, slidesPaused = slidesPaused,
         sleepMinutes = if (sleepAt == 0L) 0 else ((sleepAt - System.currentTimeMillis()) / 60000 + 1).toInt())
 
     fun close() {
@@ -99,8 +106,7 @@ class CastController(private val context: Context, private val busy: (Boolean) -
                 if (s >= 0) size = c.getLong(s)
             }
         }
-        val bytes = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val token = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+        val token = newToken()
         val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
         return Item(uri, name, type, mime, size, token).also { served[token] = it }
     }
@@ -114,7 +120,8 @@ class CastController(private val context: Context, private val busy: (Boolean) -
         }
         file.use { fd ->
             val size = if (fd.statSize >= 0) fd.statSize else item.size
-            HttpServer.file(request, out, size, item.mime) { offset ->
+            val mime = item.mime.ifEmpty { context.contentResolver.getType(item.uri) ?: "application/octet-stream" }
+            HttpServer.file(request, out, size, mime) { offset ->
                 // closing this stream must leave the file open: "use" above closes it
                 val stream = object : FileInputStream(fd.fileDescriptor) { override fun close() {} }
                 stream.channel.position(offset)
@@ -187,6 +194,7 @@ class CastController(private val context: Context, private val busy: (Boolean) -
         if (sleepAt != 0L && time >= sleepAt) {
             sleepAt = 0
             playId = ""
+            cancelSlide()
             call("/stop")
         }
         // a TV that dropped off is tried again every few seconds
@@ -195,30 +203,49 @@ class CastController(private val context: Context, private val busy: (Boolean) -
             call("/status")
         }
         if (prefs.getString("ip", "").orEmpty().isNotEmpty() && (live.connected || failures < 3) && call("/status")) {
-            working = live.state == "playing" || live.state == "loading" || live.state == "paused"
-            val seconds = prefs.getInt("slide", 5)
-            if (live.state == "photo" && seconds > 0 && queue.getOrNull(index + 1)?.type == "photo") {
-                working = true
-                val now = System.currentTimeMillis()
-                if (photoSince == 0L) photoSince = now
-                else if (now - photoSince >= seconds * 1000L) { photoSince = 0; play(index + 1) }
-            }
+            working = live.state == "playing" || live.state == "loading" || live.state == "paused" ||
+                (live.state == "photo" && slide != null)
         }
         busy(working || mirroring)
     }
 
     private fun advance() {
-        val repeat = prefs.getInt("repeat", 0) // 0 next, 1 one, 2 all, 3 stop
+        val repeat = prefs.getInt("repeat", 0) // 0 off, 1 this one, 2 the whole list
         if (repeat == 1) play(index)
-        else if (repeat != 3 && index + 1 < queue.size) play(index + 1)
+        else if (prefs.getInt("autoplay", 1) == 1 && index + 1 < queue.size) play(index + 1)
         else if (repeat == 2 && queue.isNotEmpty()) play(0)
+    }
+
+    @Synchronized
+    private fun cancelSlide() {
+        slide?.cancel(false)
+        slide = null
+    }
+
+    /** The slideshow runs on its own clock, and loops through every photo in the list. */
+    @Synchronized
+    private fun armSlide() {
+        cancelSlide()
+        val seconds = prefs.getInt("slide", 5)
+        if (seconds <= 0 || slidesPaused || queue.getOrNull(index)?.type != "photo") return
+        slide = poller.schedule(Runnable {
+            val count = queue.size
+            val next = (1 until count).map { (index + it) % count }.firstOrNull { queue.getOrNull(it)?.type == "photo" }
+            if (next != null) commands.execute { send(next, -1) }
+        }, seconds.toLong(), TimeUnit.SECONDS)
+    }
+
+    fun toggleSlides() {
+        slidesPaused = !slidesPaused
+        armSlide()
     }
 
     private fun sendSettings() {
         call("/set", "&scale=${prefs.getString("scale", "fit")}&speed=${prefs.getInt("speed", 100)}" +
             "&skip=${prefs.getInt("skip", 10)}&subsize=${prefs.getInt("subsize", 30)}" +
             "&subdelay=${prefs.getInt("subdelay", 0)}&subyellow=${prefs.getInt("subyellow", 0)}" +
-            "&title=${prefs.getInt("title", 1)}&accent=${enc(prefs.getString("accent2", "#8B7CFF").orEmpty())}")
+            "&title=${prefs.getInt("title", 1)}&trans=${prefs.getString("trans", "fade")}&urot=${prefs.getInt("urot", 0)}" +
+            "&fx=${prefs.getInt("flipx", 0)}&fy=${prefs.getInt("flipy", 0)}")
     }
 
     fun connect() {
@@ -228,7 +255,10 @@ class CastController(private val context: Context, private val busy: (Boolean) -
         commands.execute { sendSettings() }
     }
 
-    fun settingsChanged() { commands.execute { sendSettings() } }
+    fun settingsChanged() {
+        commands.execute { sendSettings() }
+        armSlide()
+    }
 
     fun command(path: String, params: String = "") {
         failures = 0
@@ -255,6 +285,34 @@ class CastController(private val context: Context, private val busy: (Boolean) -
             }
             if (playNow) send(first + start, -1)
         }
+    }
+
+    /** Plays a list from the library, starting at the one tapped. */
+    fun cast(files: List<Media>, start: Int) {
+        failures = 0
+        slidesPaused = false
+        commands.execute {
+            queue.clear()
+            served.clear()
+            queue.addAll(files.map { prepare(it) })
+            send(start, -1)
+        }
+    }
+
+    fun enqueue(files: List<Media>) {
+        commands.execute { queue.addAll(files.map { prepare(it) }) }
+    }
+
+    // The type and size are looked up only when the TV asks for the file, so long lists start at once
+    private fun prepare(media: Media): Item {
+        val item = Item(media.uri, media.name, media.type, "", 0, newToken())
+        served[item.token] = item
+        return item
+    }
+
+    private fun newToken(): String {
+        val bytes = ByteArray(12).also { random.nextBytes(it) }
+        return bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
     fun remove(i: Int) {
@@ -292,6 +350,7 @@ class CastController(private val context: Context, private val busy: (Boolean) -
 
     fun clearQueue() {
         commands.execute {
+            cancelSlide()
             call("/stop")
             queue.clear()
             served.clear()
@@ -313,15 +372,17 @@ class CastController(private val context: Context, private val busy: (Boolean) -
     private fun send(i: Int, at: Int) {
         val item = queue.getOrNull(i) ?: return
         val start = if (at >= 0) at else if (item.type == "video" && prefs.getInt("resume", 1) == 1) resume.getInt(key(item), 0) else 0
+        cancelSlide()
         index = i
-        photoSince = 0
         playId = "${item.token}-${System.currentTimeMillis()}"
         busy(true)
         sendSettings()
         val subtitle = item.subtitle?.let { "&sub=" + enc("/m/" + it.token) } ?: ""
         val sent = call("/play", "&port=${server.port}&path=${enc("/m/" + item.token)}&type=${item.type}" +
-            "&name=${enc(item.name)}&id=$playId&at=$start&rot=${rotation(item)}$subtitle")
+            "&name=${enc(item.name)}&next=${enc(queue.getOrNull(i + 1)?.name ?: "")}" +
+            "&id=$playId&at=$start&rot=${rotation(item)}$subtitle")
         if (!sent && live.message == "Connected") live = live.copy(message = "The TV did not answer")
+        armSlide()
     }
 
     private fun rotation(item: Item): Int {

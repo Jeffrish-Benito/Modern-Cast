@@ -11,8 +11,8 @@ android {
         applicationId = "com.moderncast.tv"
         minSdk = 23
         targetSdk = 34
-        versionCode = 11
-        versionName = "7.0"
+        versionCode = 12
+        versionName = "8.0"
     }
     val key = System.getenv("KEYSTORE_FILE")
     signingConfigs {

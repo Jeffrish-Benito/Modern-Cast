@@ -33,6 +33,9 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
+/** A photo and the way up it was taken. */
+class Shot(val bitmap: Bitmap, val rotation: Int)
+
 /** Everything the TV is doing. The screen reads this; the phone and the remote change it. */
 class TvController(private val context: Context, val pin: String, private val quit: () -> Unit) : MirrorReceiver.Screen {
     private val main = Handler(Looper.getMainLooper())
@@ -47,10 +50,13 @@ class TvController(private val context: Context, val pin: String, private val qu
     var state by mutableStateOf("idle"); private set
     var type by mutableStateOf("video"); private set
     var name by mutableStateOf(""); private set
-    var photo by mutableStateOf<Bitmap?>(null); private set
-    var rotation by mutableIntStateOf(0); private set
+    var photo by mutableStateOf<Shot?>(null); private set
+    var turn by mutableIntStateOf(0); private set
+    var flipX by mutableStateOf(false); private set
+    var flipY by mutableStateOf(false); private set
+    var transition by mutableStateOf("fade"); private set
+    var next by mutableStateOf(""); private set
     var scale by mutableStateOf("fit"); private set
-    var accent by mutableStateOf("#8B7CFF"); private set
     var position by mutableLongStateOf(0L); private set
     var duration by mutableLongStateOf(0L); private set
     var subtitle by mutableStateOf(""); private set
@@ -67,6 +73,7 @@ class TvController(private val context: Context, val pin: String, private val qu
     var mirror: MirrorReceiver? = null
 
     private var id = ""
+    private var rotation = 0
     private var skip = 10
     private var showTitle = true
     private var subDelay = 0
@@ -154,7 +161,6 @@ class TvController(private val context: Context, val pin: String, private val qu
             "/seek" -> seek(r.num("ms").toLong())
             "/skip" -> seek(player.currentPosition + r.num("ms"))
             "/stop" -> stopMedia("idle")
-            "/rotate" -> rotation = (rotation + 90) % 360
             "/track" -> selectAudio(r.num("i"))
             "/sub" -> loadSubtitles(source(r, "sub"), generation)
             "/volume" -> (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).adjustStreamVolume(
@@ -188,7 +194,10 @@ class TvController(private val context: Context, val pin: String, private val qu
         subDelay = r.num("subdelay", subDelay)
         subYellow = r.num("subyellow", if (subYellow) 1 else 0) == 1
         showTitle = r.num("title", if (showTitle) 1 else 0) == 1
-        accent = r.text("accent", accent)
+        transition = r.text("trans", transition)
+        turn = r.num("urot", turn)
+        flipX = r.num("fx", if (flipX) 1 else 0) == 1
+        flipY = r.num("fy", if (flipY) 1 else 0) == 1
         player.setPlaybackSpeed(r.num("speed", 100).coerceIn(25, 400) / 100f)
     }
 
@@ -201,13 +210,18 @@ class TvController(private val context: Context, val pin: String, private val qu
     private fun play(r: HttpServer.Request) {
         val url = source(r, "path") ?: return
         endedAt = 0
-        stopMedia("loading")
+        // from one photo to the next the old one stays up, so the transition has something to leave
+        if (r.text("type") == "photo" && state == "photo") {
+            generation++
+            error = ""
+        } else stopMedia("loading")
         val mine = generation
         type = r.text("type", "video")
         id = r.text("id")
         name = r.text("name")
+        next = r.text("next")
         rotation = r.num("rot")
-        loading = type != "audio"
+        loading = type != "audio" && photo == null
         if (type == "photo") { loadPhoto(url, mine); return }
         titleUntil = System.currentTimeMillis() + 4000
         showControls()
@@ -304,7 +318,7 @@ class TvController(private val context: Context, val pin: String, private val qu
                     stopMedia("error")
                     error = "Could not show this photo"
                 } else {
-                    photo = bitmap
+                    photo = Shot(bitmap, rotation)
                     loading = false
                     state = "photo"
                 }

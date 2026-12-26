@@ -13,8 +13,11 @@ import com.moderncast.common.TV_PORT
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.InetSocketAddress
 import java.security.SecureRandom
+import java.util.Collections
 import kotlin.concurrent.thread
 
 class TvActivity : ComponentActivity() {
@@ -40,8 +43,15 @@ class TvActivity : ComponentActivity() {
         } catch (e: IOException) {
             problem = "Could not start. Close Modern Cast and open it again."
         }
-        setContent { TvScreen(controller, problem) }
+        setContent { TvScreen(controller, problem, ::address) }
     }
+
+    /** This TV's address on the network, for the waiting screen. */
+    private fun address(): String = runCatching {
+        Collections.list(NetworkInterface.getNetworkInterfaces())
+            .flatMap { Collections.list(it.inetAddresses) }
+            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress
+    }.getOrNull() ?: ""
 
     private fun answerSearches() {
         val socket = DatagramSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(FIND_PORT)) }
