@@ -16,6 +16,8 @@ class Mirror {
         Surface open();
         void size(int w, int h);
         void closed(String error);
+        /** The audio session the TV's sound settings are attached to. */
+        int session();
     }
 
     private final ServerSocket server;
@@ -102,7 +104,7 @@ class Mirror {
                         int min = AudioTrack.getMinBufferSize(44100, AudioFormat.CHANNEL_OUT_STEREO,
                                 AudioFormat.ENCODING_PCM_16BIT);
                         track = new AudioTrack(AudioManager.STREAM_MUSIC, 44100, AudioFormat.CHANNEL_OUT_STEREO,
-                                AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 16 * 1024), AudioTrack.MODE_STREAM);
+                                AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 16 * 1024), AudioTrack.MODE_STREAM, screen.session());
                         track.play();
                         final AudioTrack t = track;
                         player = new Thread() {

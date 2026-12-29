@@ -45,6 +45,10 @@ public class MainActivity extends Activity {
     private int step;
     private Radar radar;
     private TextView mirrorText, stopLive;
+    private LinearLayout livePanel;
+    private String shownNote = "";
+    private static final String[] FITS = { "fit", "fill", "stretch", "shrink" },
+            FIT_NAMES = { "Fit", "Fill", "Stretch", "Shrink" };
     private int playAfterConnect = -1;
     private Uri followAfterPermission;
     private String typed = "";
@@ -444,6 +448,15 @@ public class MainActivity extends Activity {
         click(live, new Runnable() { public void run() {
             if (svc().mirroring == null) mirror();
         } });
+
+        livePanel = new LinearLayout(this);
+        livePanel.setOrientation(LinearLayout.VERTICAL);
+        livePanel.setPadding(dp(16), dp(6), dp(16), dp(8));
+        livePanel.setBackground(Ui.box(this, Ui.CARD, 22));
+        livePanel.setVisibility(View.GONE);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-1, -2);
+        pp.setMargins(dp(4), dp(6), dp(4), 0);
+        page.addView(livePanel, pp);
 
         stopLive = Ui.text(this, "\u25A0  Stop Live Screen Casting", 14, Color.WHITE, true);
         stopLive.setGravity(Gravity.CENTER);
@@ -865,11 +878,13 @@ public class MainActivity extends Activity {
         } else if (music) {
             chip("rotate", "repeat", cycle("repeat", new int[] { 0, 1, 2, 3 }, 0));
             chip("fwd", "speed", cycle("speed", new int[] { 100, 125, 150, 200, 50, 75 }, 100));
+            chip("tune", "tone", new Runnable() { public void run() { sounds(); } });
             chip("music", "list", new Runnable() { public void run() { playlist(); } });
         } else {
             chip("subtitle", "sub", new Runnable() { public void run() { subtitles(); } });
             chip("tv", "scale", nextScale());
             chip("audio", "audio", new Runnable() { public void run() { chooseTrack(); } });
+            chip("tune", "tone", new Runnable() { public void run() { sounds(); } });
             chip("video", "list", new Runnable() { public void run() { playlist(); } });
         }
     }
@@ -891,14 +906,14 @@ public class MainActivity extends Activity {
     }
 
     private void labelChips() {
-        String[] scale = { "Fit", "Fill", "Stretch" };
         String s = prefs.getString("scale", "fit");
         int slide = prefs.getInt("slide", 5), speed = prefs.getInt("speed", 100);
         for (TextView t : chipLabels) {
             String k = (String) t.getTag();
             t.setText(k.equals("rotate") ? "Rotate"
                     : k.equals("slide") ? (slide == 0 ? "Slideshow off" : "Every " + slide + " s")
-                    : k.equals("scale") ? scale[s.equals("fill") ? 1 : s.equals("stretch") ? 2 : 0]
+                    : k.equals("scale") ? FIT_NAMES[indexOfText(s)]
+                    : k.equals("tone") ? "Sound"
                     : k.equals("repeat") ? REPEAT[prefs.getInt("repeat", 0)]
                     : k.equals("speed") ? (speed % 100 == 0 ? speed / 100 + "x" : speed / 100f + "x")
                     : k.equals("sub") ? "Subtitles" : k.equals("audio") ? "Audio" : "Playlist");
@@ -917,7 +932,7 @@ public class MainActivity extends Activity {
     private Runnable nextScale() {
         return new Runnable() { public void run() {
             String s = prefs.getString("scale", "fit");
-            prefs.edit().putString("scale", s.equals("fit") ? "fill" : s.equals("fill") ? "stretch" : "fit").apply();
+            prefs.edit().putString("scale", FITS[(indexOfText(s) + 1) % FITS.length]).apply();
             svc().settingsChanged();
             labelChips();
         } };
@@ -976,10 +991,7 @@ public class MainActivity extends Activity {
 
         heading("Playback");
         c = card();
-        choices(c, "Screen fit", new String[] { "Fit", "Fill", "Stretch" }, indexOfText(prefs.getString("scale", "fit")),
-                new Pick() { public void at(int i) {
-                    prefs.edit().putString("scale", new String[] { "fit", "fill", "stretch" }[i]).apply();
-                } });
+        fitChoices(c);
         choices(c, "Speed", "speed", new int[] { 50, 75, 100, 125, 150, 200 },
                 new String[] { "0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x" }, 100);
         choices(c, "When a file ends", "repeat", new int[] { 0, 1, 2, 3 },
@@ -1001,8 +1013,13 @@ public class MainActivity extends Activity {
                     int min = new int[] { 0, 15, 30, 60, 90 }[i];
                     if (svc() != null) svc().sleepAt = min == 0 ? 0 : System.currentTimeMillis() + min * 60000L;
                 } });
-        choices(c, "Screen casting quality", "quality", new int[] { 0, 1, 2 },
-                new String[] { "Smooth", "Balanced", "Sharp" }, 1);
+        qualityChoices(c);
+        choices(c, "Buffer ahead (fewer pauses, from the next file)", "buffer", new int[] { 0, 1 },
+                new String[] { "Off", "On" }, 0);
+
+        heading("Sound");
+        c = card();
+        soundChoices(c);
         Switch title = new Switch(this);
         title.setText("Show the title on TV");
         title.setTextColor(Ui.TEXT);
@@ -1084,7 +1101,7 @@ public class MainActivity extends Activity {
 
     private interface Pick { void at(int index); }
 
-    private static int indexOfText(String scale) { return scale.equals("fill") ? 1 : scale.equals("stretch") ? 2 : 0; }
+    private static int indexOfText(String scale) { return Math.max(0, Arrays.asList(FITS).indexOf(scale)); }
 
     private void choices(LinearLayout card, String name, final String key, final int[] values, String[] names, int def) {
         choices(card, name, names, indexOf(values, prefs.getInt(key, def)), new Pick() {
@@ -1122,6 +1139,32 @@ public class MainActivity extends Activity {
             } });
         }
         card.addView(scroll);
+    }
+
+    private void fitChoices(LinearLayout card) {
+        choices(card, "Screen fit", FIT_NAMES, indexOfText(prefs.getString("scale", "fit")), new Pick() {
+            public void at(int i) { prefs.edit().putString("scale", FITS[i]).apply(); }
+        });
+    }
+
+    private void qualityChoices(LinearLayout card) {
+        choices(card, "Screen casting quality", "quality", new int[] { 0, 1, 2 },
+                new String[] { "Smooth", "Medium", "Sharp" }, 1);
+    }
+
+    private void soundChoices(LinearLayout card) {
+        String[] levels = { "Off", "Low", "Medium", "High" }, tone = { "-2", "-1", "0", "+1", "+2" };
+        int[] four = { 0, 1, 2, 3 }, five = { -2, -1, 0, 1, 2 };
+        choices(card, "Voice boost", "voice", four, levels, 0);
+        choices(card, "Soften sudden loud sounds", "tame", new int[] { 0, 1 }, new String[] { "Off", "On" }, 0);
+        choices(card, "Bass", "bass", five, tone, 0);
+        choices(card, "Treble", "treble", five, tone, 0);
+        choices(card, "Extra volume", "boost", four, levels, 0);
+    }
+
+    private void sounds() {
+        sheet("Sound");
+        soundChoices(page);
     }
 
     private void playlist() {
@@ -1347,6 +1390,12 @@ public class MainActivity extends Activity {
                 boolean isLive = s.mirroring != null;
                 if (isLive != (stopLive.getVisibility() == View.VISIBLE)) {
                     stopLive.setVisibility(isLive ? View.VISIBLE : View.GONE);
+                    livePanel.setVisibility(isLive ? View.VISIBLE : View.GONE);
+                    livePanel.removeAllViews();
+                    if (isLive) {
+                        fitChoices(livePanel);
+                        qualityChoices(livePanel);
+                    }
                     if (isLive) {
                         stopLive.setScaleX(.6f);
                         stopLive.setScaleY(.6f);
@@ -1392,6 +1441,10 @@ public class MainActivity extends Activity {
                 total.setText(clock(s.dur));
                 mini.setVisibility(it != null && tab != 1 ? View.VISIBLE : View.GONE);
                 miniState.setText(s.dur > 0 ? clock(s.pos) + " of " + clock(s.dur) : "On your TV");
+                if (!s.note.equals(shownNote)) {
+                    shownNote = s.note;
+                    if (shownNote.length() > 0) toast(shownNote);
+                }
                 if (s.crash.length() > 0 && !tvCrashShown) {
                     tvCrashShown = true;
                     dialog("Sorry about that", "The TV app closed unexpectedly last time. It's ready again.");

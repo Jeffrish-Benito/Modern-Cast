@@ -41,7 +41,7 @@ public class CastService extends Service implements Http.Handler {
     private WifiManager.WifiLock wifi;
     private SharedPreferences prefs;
 
-    volatile String message = "Not connected", state = "idle", tracks = "", crash = "";
+    volatile String note = "", message = "Not connected", state = "idle", tracks = "", crash = "";
     volatile int pos, dur, index = -1;
     volatile boolean connected, searching;
     volatile ScreenCast mirroring;
@@ -293,6 +293,7 @@ public class CastService extends Service implements Http.Handler {
             pos = Integer.parseInt(m.get("pos"));
             dur = Integer.parseInt(m.get("dur"));
         } catch (NumberFormatException ignored) { }
+        note = URLDecoder.decode(m.containsKey("note") ? m.get("note") : "", "UTF-8");
         String error = URLDecoder.decode(m.containsKey("error") ? m.get("error") : "", "UTF-8");
         message = error.length() > 0 ? error : "Connected";
         // "ended" counts only for the item we sent last
@@ -435,6 +436,9 @@ public class CastService extends Service implements Http.Handler {
         call("/set", "&scale=" + prefs.getString("scale", "fit") + "&speed=" + prefs.getInt("speed", 100)
                 + "&subsize=" + prefs.getInt("subsize", 30) + "&subdelay=" + prefs.getInt("subdelay", 0)
                 + "&subyellow=" + prefs.getInt("subyellow", 0) + "&title=" + prefs.getInt("title", 1)
+                + "&voice=" + prefs.getInt("voice", 0) + "&bass=" + prefs.getInt("bass", 0)
+                + "&treble=" + prefs.getInt("treble", 0) + "&boost=" + prefs.getInt("boost", 0)
+                + "&tame=" + prefs.getInt("tame", 0) + "&buffer=" + prefs.getInt("buffer", 0)
                 + "&skip=" + prefs.getInt("skip", 10) * 1000 + "&trans=" + prefs.getString("trans", "fade")
                 + "&accent=" + enc(prefs.getString("accent2", "#8B7CFF")));
     }

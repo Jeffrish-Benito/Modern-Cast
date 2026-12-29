@@ -35,7 +35,12 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
     private TextView title, subView, info, clockView, statusView, osdTime, musicName;
     private final TextView[] digits = new TextView[6];
     private Mirror mirror;
-    private long osdUntil, movedAt;
+    private long osdUntil, movedAt, exitAt;
+    private boolean osdHidden, buffer;
+    private Sound sound;
+    private ReadAhead ahead;
+    private int session, mirrorW, mirrorH;
+    private final int[] tone = new int[5]; // voice, bass, treble, boost, tame
     private int lastPos, buffered, lastInfo;
     private boolean speedChanged;
     private MediaPlayer mp;
@@ -259,7 +264,7 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
         music.findViewWithTag("art").setBackground(Ui.glow(this, c, 44));
     }
 
-    private void showOsd() { osdUntil = System.currentTimeMillis() + 3500; }
+    private void showOsd() { osdHidden = false; osdUntil = System.currentTimeMillis() + 3500; }
 
     private static String time(int ms) {
         int s = ms / 1000;
@@ -268,7 +273,7 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
     }
 
     private void updateOsd() {
-        boolean show = prepared && (state.equals("paused") || type.equals("audio")
+        boolean show = prepared && !osdHidden && (state.equals("paused") || type.equals("audio")
                 || System.currentTimeMillis() < osdUntil);
         osd.setVisibility(show ? View.VISIBLE : View.GONE);
         subView.setTranslationY(show ? -dp(84) : 0);
@@ -286,6 +291,11 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
     @Override protected void onStart() {
         super.onStart();
         alive = true;
+        session = ((AudioManager) getSystemService(Context.AUDIO_SERVICE)).generateAudioSessionId();
+        sound = new Sound(session);
+        applySound();
+        try { ahead = new ReadAhead(); }
+        catch (IOException e) { error = "Buffering is not available: " + e.getMessage(); }
         try {
             http = new Http(Http.TV_PORT, this);
             startFinder();
@@ -306,6 +316,8 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
         if (http != null) http.close();
         if (finder != null) finder.close();
         if (mirror != null) mirror.close();
+        if (sound != null) sound.release();
+        if (ahead != null) ahead.close();
         finish();
     }
 
@@ -372,6 +384,7 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
 
     // ---- remote control of the TV itself ----
     @Override public boolean onKeyDown(int key, KeyEvent e) {
+        if (key == KeyEvent.KEYCODE_ESCAPE) { onBackPressed(); return true; }
         if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
             pause(state.equals("playing"));
             return true;
@@ -381,9 +394,26 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
         return super.onKeyDown(key, e);
     }
 
-    /** Back first returns to the home screen; a second press leaves the app. */
+    /** Exit closes the player bar first; two quick presses stop playback, or leave the app from home. */
     @Override public void onBackPressed() {
-        if (idle.getVisibility() != View.VISIBLE || state.equals("loading")) stopMedia("idle");
+        boolean busy = idle.getVisibility() != View.VISIBLE || state.equals("loading");
+        if (busy && (osd.getVisibility() == View.VISIBLE || title.getVisibility() == View.VISIBLE)) {
+            osdHidden = true;
+            osdUntil = 0;
+            osd.setVisibility(View.GONE);
+            title.setVisibility(View.GONE);
+            exitAt = 0;
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - exitAt > 2500) {
+            exitAt = now;
+            Toast.makeText(this, busy ? "Press Exit again to stop" : "Press Exit again to close",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        exitAt = 0;
+        if (busy) stopMedia("idle");
         else super.onBackPressed();
     }
 
@@ -428,11 +458,13 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
         public void size(final int w, final int h) {
             ui.post(new Runnable() { public void run() {
                 if (!state.equals("mirror")) return;
-                float f = Math.min(root.getWidth() / (float) w, root.getHeight() / (float) h);
-                surface.setLayoutParams(new FrameLayout.LayoutParams(Math.round(w * f), Math.round(h * f),
-                        Gravity.CENTER));
+                mirrorW = w;
+                mirrorH = h;
+                layoutSurface(w, h);
             } });
         }
+
+        public int session() { return session; }
 
         public void closed(final String why) {
             ui.post(new Runnable() { public void run() {
@@ -506,11 +538,15 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
             } catch (RuntimeException ignored) { }
         }
         return "state=" + state + "\nid=" + id + "\npos=" + pos + "\ndur=" + dur + "\ntracks=" + tracks
-                + "\nerror=" + enc(error) + "\ncrash=" + enc(Crash.read(this)) + "\n";
+                + "\nnote=" + enc(sound == null ? "" : sound.problem) + "\nerror=" + enc(error) + "\ncrash=" + enc(Crash.read(this)) + "\n";
     }
 
     private static String enc(String s) {
         try { return URLEncoder.encode(s, "UTF-8"); } catch (UnsupportedEncodingException e) { return ""; }
+    }
+
+    private void applySound() {
+        if (sound != null) sound.set(tone[0], tone[1], tone[2], tone[3], tone[4]);
     }
 
     private void apply(Http.Request r) {
@@ -526,8 +562,12 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
         applyAccent();
         subView.setTextSize(subSize);
         subView.setTextColor(subYellow ? Color.YELLOW : Color.WHITE);
-        // the mirrored picture has its own shape: leave it alone
-        if (!state.equals("mirror")) { layoutVideo(); layoutPhoto(); }
+        buffer = r.num("buffer", buffer ? 1 : 0) == 1;
+        String[] names = { "voice", "bass", "treble", "boost", "tame" };
+        for (int i = 0; i < names.length; i++) tone[i] = r.num(names[i], tone[i]);
+        applySound();
+        if (state.equals("mirror")) layoutSurface(mirrorW, mirrorH);
+        else { layoutVideo(); layoutPhoto(); }
         if (state.equals("playing")) applySpeed();
     }
 
@@ -564,6 +604,7 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
         try {
             mp = new MediaPlayer();
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            mp.setAudioSessionId(session);
             if (surfaceReady) mp.setDisplay(surface.getHolder());
             mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
                 public void onPrepared(MediaPlayer m) {
@@ -608,7 +649,7 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
                     return false;
                 }
             });
-            mp.setDataSource(url);
+            mp.setDataSource(buffer && ahead != null ? ahead.wrap(url) : url);
             mp.prepareAsync();
         } catch (Exception e) {
             stopMedia("error");
@@ -797,18 +838,27 @@ public class TvActivity extends Activity implements SurfaceHolder.Callback, Http
         boolean side = rotation % 180 != 0;
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(side ? h : -1, side ? w : -1, Gravity.CENTER);
         photo.setLayoutParams(p);
+        boolean shrink = scale.equals("shrink");
+        photo.setPadding(shrink ? (side ? h : w) / 20 : 0, shrink ? (side ? w : h) / 20 : 0,
+                shrink ? (side ? h : w) / 20 : 0, shrink ? (side ? w : h) / 20 : 0);
         photo.setRotation(rotation);
         photo.setScaleType(scale.equals("fill") ? ImageView.ScaleType.CENTER_CROP
                 : scale.equals("stretch") ? ImageView.ScaleType.FIT_XY : ImageView.ScaleType.FIT_CENTER);
     }
 
     private void layoutVideo() {
+        layoutSurface(prepared ? mp.getVideoWidth() : 0, prepared ? mp.getVideoHeight() : 0);
+    }
+
+    /** Fit, fill, stretch, or shrink (a margin for TVs that cut off the edges). */
+    private void layoutSurface(int vw, int vh) {
         int w = root.getWidth(), h = root.getHeight();
-        int vw = prepared ? mp.getVideoWidth() : 0, vh = prepared ? mp.getVideoHeight() : 0;
         int lw = -1, lh = -1;
+        if (scale.equals("shrink")) { lw = w * 9 / 10; lh = h * 9 / 10; }
         if (vw > 0 && vh > 0 && !scale.equals("stretch")) {
             float fx = w / (float) vw, fy = h / (float) vh;
-            float f = scale.equals("fill") ? Math.max(fx, fy) : Math.min(fx, fy);
+            float f = scale.equals("fill") ? Math.max(fx, fy)
+                    : Math.min(fx, fy) * (scale.equals("shrink") ? .9f : 1f);
             lw = Math.round(vw * f);
             lh = Math.round(vh * f);
         }

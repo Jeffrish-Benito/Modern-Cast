@@ -50,12 +50,14 @@ class ScreenCast extends Thread {
         out.flush();
     }
 
-    /** At most 1280 long and 1072 tall (small TV decoders cut anything taller), in multiples of 16. */
+    /** 960, 1280 or 1600 long by quality, never over 1072 tall (small TV decoders cut more), in multiples of 16. */
+    private int quality() { return service.getSharedPreferences("s", 0).getInt("quality", 1); }
+
     private Point size() {
         Point p = new Point();
         ((WindowManager) service.getSystemService(android.content.Context.WINDOW_SERVICE))
                 .getDefaultDisplay().getRealSize(p);
-        float f = Math.min(Math.min(1f, 1280f / Math.max(p.x, p.y)), 1072f / p.y);
+        float f = Math.min(Math.min(1f, new int[] { 960, 1280, 1600 }[quality()] / (float) Math.max(p.x, p.y)), 1072f / p.y);
         return new Point((int) (p.x * f) / 16 * 16, (int) (p.y * f) / 16 * 16);
     }
 
@@ -82,20 +84,22 @@ class ScreenCast extends Thread {
             byte[] buf = new byte[256 * 1024];
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             long checked = 0;
+            int shownQuality = -1;
             while (running) {
                 long now = System.currentTimeMillis();
                 if (now - checked > 500) { // the phone may have been turned
                     checked = now;
                     Point s = size();
-                    if (size == null || !s.equals(size)) {
+                    int q = quality();
+                    if (size == null || !s.equals(size) || q != shownQuality) {
+                        shownQuality = q;
                         size = s;
                         if (display != null) display.setSurface(null);
                         if (codec != null) { codec.stop(); codec.release(); surface.release(); }
                         MediaFormat f = MediaFormat.createVideoFormat("video/avc", s.x, s.y);
                         f.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-                        f.setInteger(MediaFormat.KEY_BIT_RATE, new int[] { 2500000, 4500000, 8000000 }[service
-                                .getSharedPreferences("s", 0).getInt("quality", 1)]);
+                        f.setInteger(MediaFormat.KEY_BIT_RATE, new int[] { 2500000, 4500000, 8000000 }[q]);
                         f.setInteger("priority", 0); // real time
                         f.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
                         f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
