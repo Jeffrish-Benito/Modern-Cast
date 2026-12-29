@@ -8,8 +8,8 @@ Modern Cast makes it easy to enjoy the content already on your phone on a bigger
 
 Get the latest version:
 
-- [Android TV APK](https://github.com/Jeffrish-Benito/Modern-Cast/releases/download/v9.0/modern-cast-tv.apk)
-- [Android Phone APK](https://github.com/Jeffrish-Benito/Modern-Cast/releases/download/v9.0/modern-cast-phone.apk)
+- [Android TV APK](https://github.com/Jeffrish-Benito/Modern-Cast/releases/download/v9.1/modern-cast-tv.apk)
+- [Android Phone APK](https://github.com/Jeffrish-Benito/Modern-Cast/releases/download/v9.1/modern-cast-phone.apk)
 
 Modern Cast consists of two companion applications. Install the TV version on your Android TV and the phone version on your Android phone.
 
